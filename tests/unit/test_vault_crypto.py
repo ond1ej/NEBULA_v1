@@ -256,3 +256,52 @@ def test_kdf_calibration_targets_250_500ms():
     v.derive_key("x" * 20, kdf)
     ms = (time.perf_counter() - t0) * 1000
     assert 150 <= ms <= 900, ms  # target 250-500 ms on the Mac mini; generous bounds for a busy machine
+
+
+def _scripted_kdf(monkeypatch, v, cost_ms):
+    """Replace Argon2id with a clock: derivation number n with t passes 'takes' cost_ms(n, t) milliseconds."""
+    from types import SimpleNamespace
+
+    state = {"now": 0.0, "n": 0}
+
+    def fake_derive(_secret, kdf):
+        state["n"] += 1
+        state["now"] += cost_ms(state["n"], int(kdf["time_cost"])) / 1000
+        return b"\0" * 32
+
+    monkeypatch.setattr(v, "derive_key", fake_derive)
+    monkeypatch.setattr(v, "time", SimpleNamespace(perf_counter=lambda: state["now"], time=lambda: 0.0))
+
+
+def test_kdf_calibration_ignores_a_cold_first_derivation(monkeypatch):
+    """CI 2026-11-27: a cold first pass (page faults, thread start) made calibration pick 2 passes = 91 ms."""
+    from nebula_host import vault as v
+
+    _scripted_kdf(monkeypatch, v, lambda n, t: 45 * t + (300 if n == 1 else 0))
+    kdf = v.calibrate_kdf()
+    assert kdf["time_cost"] == 8 and 250 <= kdf["calibrated_ms"] <= 500, kdf
+
+
+def test_kdf_calibration_corrects_upwards_when_too_fast(monkeypatch):
+    from nebula_host import vault as v
+
+    _scripted_kdf(monkeypatch, v, lambda n, t: 40 + 10 * t)  # fixed per-call overhead hides the per-pass cost
+    kdf = v.calibrate_kdf()
+    assert 250 <= kdf["calibrated_ms"] <= 500 and kdf["time_cost"] > 8, kdf
+
+
+def test_kdf_calibration_corrects_downwards_when_too_slow(monkeypatch):
+    from nebula_host import vault as v
+
+    _scripted_kdf(monkeypatch, v, lambda n, t: 20 if t == 1 else 60 * t)  # one pass looks cheaper than it is
+    kdf = v.calibrate_kdf()
+    assert 250 <= kdf["calibrated_ms"] <= 500 and kdf["time_cost"] < 19, kdf
+
+
+def test_kdf_calibration_never_goes_below_two_passes(monkeypatch):
+    from nebula_host import vault as v
+
+    _scripted_kdf(monkeypatch, v, lambda n, t: 400 * t)  # a very slow machine
+    kdf = v.calibrate_kdf()
+    assert kdf["time_cost"] == 2 and kdf["calibrated_ms"] == 800, kdf
+    assert kdf["alg"] == "argon2id" and kdf["memory_kib"] == v.KDF_MEMORY_KIB

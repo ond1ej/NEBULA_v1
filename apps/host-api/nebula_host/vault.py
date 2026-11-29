@@ -174,23 +174,42 @@ def derive_key(passphrase: str, kdf: dict[str, Any]) -> bytes:
                            type=Type.ID)
 
 
+KDF_MIN_PASSES, KDF_MAX_PASSES, KDF_CALIBRATION_ROUNDS = 2, 64, 4
+
+
 def calibrate_kdf(target_ms: tuple[int, int] = KDF_TARGET_MS, memory_kib: int = KDF_MEMORY_KIB) -> dict[str, Any]:
-    """Pick the Argon2id time cost so one derivation takes ~250-500 ms on this machine (at least 2 passes)."""
-    salt = os.urandom(16)
-    probe = {"alg": "argon2id", "salt": b64e(salt), "time_cost": 1, "memory_kib": memory_kib,
+    """Pick the Argon2id time cost so one derivation takes ~250-500 ms on this machine (at least 2 passes).
+
+    The first derivation in a process pays one-time costs (faulting in the 128 MiB of memory, starting threads), so it
+    is a warm-up and never the estimate: the per-pass cost is the faster of two warm passes. The chosen pass count is
+    then measured and corrected in both directions, so a slow sample cannot leave the vault with a weaker KDF than the
+    target (seen on a cold CI runner: 2 passes, 91 ms) and a fast one cannot make unlock needlessly slow.
+    """
+    lo, hi = target_ms
+    want = (lo + hi) / 2
+    probe = {"alg": "argon2id", "salt": b64e(os.urandom(16)), "time_cost": 1, "memory_kib": memory_kib,
              "parallelism": KDF_PARALLELISM}
-    t0 = time.perf_counter()
-    derive_key("calibration-only", probe)
-    one = max((time.perf_counter() - t0) * 1000, 1.0)
-    want = (target_ms[0] + target_ms[1]) / 2
-    t = max(2, min(64, round(want / one)))
-    probe["time_cost"] = t
-    t0 = time.perf_counter()
-    derive_key("calibration-only", probe)
-    ms = (time.perf_counter() - t0) * 1000
-    while ms > target_ms[1] and t > 2:
-        t -= 1
-        ms = ms * t / (t + 1)
+
+    def timed() -> float:
+        t0 = time.perf_counter()
+        derive_key("calibration-only", probe)
+        return max((time.perf_counter() - t0) * 1000, 1.0)
+
+    timed()  # warm-up only
+    one = min(timed(), timed())
+    t = max(KDF_MIN_PASSES, min(KDF_MAX_PASSES, round(want / one)))
+    ms = 0.0
+    for _ in range(KDF_CALIBRATION_ROUNDS):
+        probe["time_cost"] = t
+        ms = timed()
+        if ms < lo and t < KDF_MAX_PASSES:
+            t = min(KDF_MAX_PASSES, max(t + 1, round(t * want / ms)))
+        elif ms > hi and t > KDF_MIN_PASSES:
+            t = max(KDF_MIN_PASSES, min(t - 1, round(t * want / ms)))
+        else:
+            break
+    else:  # the last correction was never measured: estimate it from the last measurement
+        ms = ms * t / probe["time_cost"]
     probe.update(time_cost=t, salt=b64e(os.urandom(16)), calibrated_ms=round(ms))
     return probe
 
