@@ -23,6 +23,18 @@ updates:
       dashboard-dev-tooling:
         dependency-type: development
         update-types: [minor, patch]
+    # React 19 is a migration, not a bump: with it, 5 dashboard tests fail on real behaviour changes (a closed
+    # Mini App sheet stays mounted with display:none under Suspense; see the React 19 migration issue). React 18.x
+    # minor, patch and security updates still come in. Remove this block when the dashboard moves to React 19.
+    ignore:
+      - dependency-name: "react"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "react-dom"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/react"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/react-dom"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: "deps(dashboard)"
 

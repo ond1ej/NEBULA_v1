@@ -5,6 +5,23 @@ All notable changes to NEBULA are documented in this file. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Vault KDF calibration could pick a weaker Argon2id setting than intended. It timed a single cold derivation,
+  which pays one-time costs (faulting in 128 MiB, starting threads), and could only lower the pass count. On a cold
+  CI runner it chose 2 passes, a 91 ms unlock against the 250-500 ms target. Calibration now discards a warm-up pass,
+  takes the faster of two warm passes and corrects the pass count up or down until the target is met (still at
+  least 2 passes). Existing vaults keep the parameters they were created with.
+
+### Dependencies
+
+- Python: fastapi 0.165.0, sqlalchemy 2.1.9, pydantic 2.14.4, pyyaml 6.0.4, python-multipart 0.0.34, ruff 0.17.6,
+  types-pyyaml 6.0.12.20261122.
+- Dashboard: TypeScript 7.0.2, Vitest 5.1.1, @testing-library/jest-dom 7.0.1, Tailwind CSS 4.3.5, and the
+  testing-library patch releases. React stays on 18.3.1: React 19 changes how a closed Mini App sheet unmounts under
+  Suspense and needs its own migration.
+- CI: astral-sh/setup-uv 10.4.0, github/codeql-action 4.39.5.
+
 ## [1.0.0] - first public release
 
 Fixed before the tag (found by CI on GitHub's runners and by the final audit):

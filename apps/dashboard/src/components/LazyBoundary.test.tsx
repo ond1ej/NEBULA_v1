@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react';
+import type { JSX } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { lazyNamed } from '../lib/lazy';
 import { isChunkError, LazyBoundary } from './LazyBoundary';
